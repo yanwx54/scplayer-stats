@@ -29,10 +29,24 @@ const SEASON_MAPS = MAPS_CONFIG.maps;
 
 function normalize(s) { return (s || '').replace(/\s+/g, '').trim().toLowerCase(); }
 
-function matchSeasonMap(mapName) {
+// 赛季地图匹配：优先用 eloboard 地图 id（唯一可靠），无 id 时退回名字匹配。
+// 名字匹配用「包含」关系，但要避开历史同名图（如老图 버터 id=363 vs 本赛季 버터 2 id=1052）——
+// 这类情况靠 mapId 区分，见 maps.json。
+function matchSeasonMap(mapName, mapId) {
+    if (mapId != null && mapId !== '') {
+        const idNum = Number(mapId);
+        if (Number.isFinite(idNum)) {
+            const byId = SEASON_MAPS.find(m => m.mapId != null && Number(m.mapId) === idNum);
+            if (byId) return byId;
+            // 明确带了 id 但不在本赛季列表 → 是别的图，不能再按名字硬凑
+            if (SEASON_MAPS.some(m => m.mapId != null)) return null;
+        }
+    }
     const a = normalize(mapName);
     if (!a) return null;
-    return SEASON_MAPS.find(m => {
+    // 名字长度降序：先匹配更具体的（"버터 2" 先于 "버터"），避免短名抢先
+    const sorted = [...SEASON_MAPS].sort((x, y) => normalize(y.kr).length - normalize(x.kr).length);
+    return sorted.find(m => {
         const b = normalize(m.kr);
         return a === b || a.includes(b);
     }) || null;
@@ -135,7 +149,8 @@ function convertApiMatch(m, myNewId) {
     const me = (m.participants || []).find(p => p.player_id === myNewId);
     const opp = (m.participants || []).find(p => p.player_id !== myNewId);
     const isWin = !!me && me.result === 'win';
-    const matched = matchSeasonMap(m.map_name);
+    // 地图以 map_id 为准（同名老图靠 id 区分），名字仅作兜底
+    const matched = matchSeasonMap(m.map_name, m.map_id);
     // elo_delta 恒为胜方增益（正数）；本地约定为本人视角带符号字符串
     let eloChange = '';
     if (m.elo_delta != null && !isNaN(parseFloat(m.elo_delta))) {
@@ -151,6 +166,7 @@ function convertApiMatch(m, myNewId) {
         oppWrId: opp ? oppIdToLocal(opp.player_id) : null,
         oppRace: opp ? (opp.race || '') : '',
         mapName: m.map_name || '',
+        mapId: m.map_id != null ? Number(m.map_id) : null,
         mapKr: matched ? matched.kr : '',
         mapCn: matched ? matched.cn : '',
         isSeasonMap: !!matched,

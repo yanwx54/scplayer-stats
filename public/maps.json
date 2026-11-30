@@ -1,13 +1,19 @@
 {
-  "_comment": "本赛季地图列表。每赛季地图会变化，修改此文件即可，前后端共享。kr 字段为 eloboard 页面实际显示的简短韩文名（匹配用），cn 为中文名，full 为完整名称。",
-  "season": "2026 시즌3",
+  "_comment": "赛季地图列表。按赛季更新本文件，前后端共享。kr=eloboard 显示的韩文名（含匹配用），cn=中文名，full=完整名，mapId=eloboard 地图字典 id（最可靠的区分依据，优先于名字匹配）。注意：不同赛季可能存在同名地图（如老图 버터 id=363 与本赛季 버터 2 id=1052），必须靠 mapId 区分。",
+  "season": "2026 시즌4",
   "maps": [
-    { "kr": "오디세이",         "cn": "奥德赛",   "full": "(2)오디세이(Odyssey) RE 2.0" },
-    { "kr": "컬러리스 페이트",  "cn": "无色命运", "full": "(2)컬러리스 페이트(Colorless Fate) 1.1" },
-    { "kr": "아이올로스",       "cn": "艾洛斯",   "full": "(3)아이올로스(Aiolos) 1.0b" },
-    { "kr": "녹아웃",           "cn": "击倒",     "full": "(4)녹아웃(KnockOut) 1.4" },
-    { "kr": "백룸",             "cn": "后室",     "full": "(4)백 룸(Backrooms) 1.1" },
-    { "kr": "애티튜드",         "cn": "态度",     "full": "(4)애티튜드(Attitude) SE 2.1" },
-    { "kr": "옥타곤",           "cn": "八角笼",   "full": "(4)옥타곤(Octagon) SE 2.0" }
+    { "kr": "마스커레이드",  "cn": "假面舞会", "full": "(2)마스커레이드(Masquerade)",  "mapId": 1067 },
+    { "kr": "버터 2",        "cn": "黄油",     "full": "(2)버터 2(Butter)",            "mapId": 1052 },
+    { "kr": "어센션",        "cn": "飞天",     "full": "(3)어센션(Ascension)",         "mapId": 422 },
+    { "kr": "마리골드",      "cn": "金盏花",   "full": "(4)마리골드(Marigold)",        "mapId": 1070 },
+    { "kr": "뉴 노멀",       "cn": "新常态",   "full": "(4)뉴노멀(NewNormal)",         "mapId": 1068 },
+    { "kr": "머즐 플래시",   "cn": "枪口焰",   "full": "(4)머즐 플래시(Muzzle Flash)", "mapId": 1069 },
+    { "kr": "녹아웃",        "cn": "击倒",     "full": "(4)녹아웃(KnockOut) 1.4",      "mapId": 299 },
+    { "kr": "오디세이",      "cn": "奥德赛",   "full": "(2)오디세이(Odyssey) RE 2.0",  "mapId": 432 },
+    { "kr": "컬러리스 페이트", "cn": "无色命运", "full": "(2)컬러리스 페이트(Colorless Fate) 1.1", "mapId": 471 },
+    { "kr": "아이올로스",    "cn": "艾洛斯",   "full": "(3)아이올로스(Aiolos) 1.0b",   "mapId": 406 },
+    { "kr": "백룸",          "cn": "后室",     "full": "(4)백 룸(Backrooms) 1.1",      "mapId": 359 },
+    { "kr": "애티튜드",      "cn": "态度",     "full": "(4)애티튜드(Attitude) SE 2.1", "mapId": 419 },
+    { "kr": "옥타곤",        "cn": "八角笼",   "full": "(4)옥타곤(Octagon) SE 2.0",    "mapId": 434 }
   ]
 }

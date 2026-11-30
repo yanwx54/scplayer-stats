@@ -25,10 +25,21 @@ const SEASON_MAPS = MAPS_CONFIG.maps;
 
 function normalize(s) { return (s || '').replace(/\s+/g, '').trim().toLowerCase(); }
 
-function matchSeasonMap(mapName) {
+// 赛季地图匹配（与 db.js 保持一致）：优先 mapId 精确匹配，退回名字匹配
+// 名字长度降序，避免短名（"버터"）抢走更长名（"버터 2"）的匹配
+function matchSeasonMap(mapName, mapId) {
+    if (mapId != null && mapId !== '') {
+        const idNum = Number(mapId);
+        if (Number.isFinite(idNum)) {
+            const byId = SEASON_MAPS.find(m => m.mapId != null && Number(m.mapId) === idNum);
+            if (byId) return byId;
+            if (SEASON_MAPS.some(m => m.mapId != null)) return null;
+        }
+    }
     const a = normalize(mapName);
     if (!a) return null;
-    return SEASON_MAPS.find(m => {
+    const sorted = [...SEASON_MAPS].sort((x, y) => normalize(y.kr).length - normalize(x.kr).length);
+    return sorted.find(m => {
         const b = normalize(m.kr);
         return a === b || a.includes(b);
     }) || null;
