@@ -41,6 +41,31 @@ const CDP_PORT = 9222;
 const ENTRY_URL = 'https://eloboard.com/men';
 const SYNC_PROFILE_DIR = path.join(__dirname, '.sync-chrome'); // 专用 Chrome profile（持久化过盾 cookie）
 
+// ---- 代理（eloboard 直连被阻断，必须走代理）----
+// 优先级：环境变量 SC_SYNC_PROXY > local.config.json 的 "proxy" > Windows 系统代理 > 空(直连)
+// 说明：本机实测直连 eloboard 返回 HTTP 000（中断），经 Clash(127.0.0.1:7890) 返回正常响应。
+function resolveProxy(config) {
+    const fromEnv = process.env.SC_SYNC_PROXY;
+    if (fromEnv !== undefined) return fromEnv.trim(); // 显式设为空串 = 强制直连
+    if (config && typeof config.proxy === 'string') return config.proxy.trim();
+    // 读取 Windows（IE/WinINET）系统代理设置
+    try {
+        const KEY = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
+        const out = execSync(`reg query "${KEY}"`, { stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+        const enabled = /ProxyEnable\s+REG_DWORD\s+0x1/i.test(out);
+        const m = out.match(/ProxyServer\s+REG_SZ\s+(\S+)/i);
+        if (enabled && m) {
+            const raw = m[1].trim();
+            // 可能是 "127.0.0.1:7890" 或 "http=1.2.3.4:80;https=..."
+            const httpPart = (raw.match(/https?=([^;]+)/i) || [])[0];
+            const server = httpPart ? httpPart.split('=')[1] : raw;
+            if (!server) return '';
+            return /^[a-z]+:\/\//i.test(server) ? server : 'http://' + server;
+        }
+    } catch (e) { /* 读取失败视为无代理 */ }
+    return '';
+}
+let SYNC_PROXY = resolveProxy(null); // 启动即解析（config 加载后再用 config.proxy 覆盖）
 // ---- Parse players from markdown（与 sync.js 一致）----
 function parsePlayersFromMd() {
     const mdPath = path.join(__dirname, 'docs', '韩国选手个人主页列表.md');
@@ -123,14 +148,23 @@ async function cdpVersion(timeoutMs = 2000) {
 
 // 启动专用同步 Chrome（独立 profile，窗口移出屏幕），返回主进程 pid
 function launchSyncChrome(chromePath) {
-    const child = spawn(chromePath, [
+    const args = [
         `--user-data-dir=${SYNC_PROFILE_DIR}`,
         '--no-first-run',
         '--no-default-browser-check',
         `--remote-debugging-port=${CDP_PORT}`,
         '--window-position=-32000,-32000', // 窗口移出屏幕，不打扰日常使用
-        'about:blank',
-    ], { detached: true, stdio: 'ignore' });
+    ];
+    // eloboard 在国内直连会被阻断（ERR_EMPTY_RESPONSE / 超时），必须走系统代理。
+    // 独立 profile 的 Chrome 不会自动沿用 Windows 系统代理（尤其它读不到 IE 设置时），
+    // 导致同一台机器 curl 能过、同步 Chrome 却失败。这里把系统代理显式传给 Chrome。
+    if (SYNC_PROXY) {
+        args.push(`--proxy-server=${SYNC_PROXY}`);
+        args.push('--proxy-bypass-list=<-loopback>'); // 本地/内网直连（避免 CDP 回环被代理）
+        console.log(`  Chrome 使用代理：${SYNC_PROXY}`);
+    }
+    args.push('about:blank');
+    const child = spawn(chromePath, args, { detached: true, stdio: 'ignore' });
     child.unref();
     return child.pid;
 }
@@ -606,6 +640,31 @@ async function main() {
     }
 
     db.ensureDirs();
+
+    // config 里的 proxy 优先级高于系统代理（环境变量 SC_SYNC_PROXY 最高）
+    SYNC_PROXY = resolveProxy(config);
+
+    // 代理是否可用：eloboard 直连会被阻断，代理挂了整条同步链路必然失败
+    // （2026-11-16/17/27/28/30 的 ERR_EMPTY_RESPONSE 均属此类）
+    if (SYNC_PROXY) {
+        console.log(`同步代理：${SYNC_PROXY}`);
+        try {
+            // 必须让自检也走同一个代理，否则直连会 ECRESET 造成假告警
+            const r = await axios.get('https://eloboard.com/api/players?limit=1', {
+                timeout: 20000,
+                proxy: { host: SYNC_PROXY.replace(/^https?:\/\//, '').split(':')[0], port: Number(SYNC_PROXY.split(':').pop()) },
+                validateStatus: () => true,
+                headers: { 'User-Agent': 'Mozilla/5.0' },
+            });
+            // 反爬会让 axios 拿 403，这也是"通路正常"的证据（能连通才会被拦）
+            if (r.status === 403 || r.status === 200) console.log(`✓ 网络出口可用（HTTP ${r.status}）`);
+            else console.log(`⚠ 网络出口异常（HTTP ${r.status}）`);
+        } catch (e) {
+            console.warn(`⚠ 同步前网络自检失败（${e.code || e.message}）——请确认代理软件已启动`);
+        }
+    } else {
+        console.log('同步代理：未配置（直连 eloboard 可能被阻断）');
+    }
 
     // --test-mail：立即发一封测试告警邮件（验证 SMTP 凭据，不触发同步）
     if (opts.testMail) {
