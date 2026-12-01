@@ -294,19 +294,22 @@ async function pageGetJson(page, url) {
 
 // 打开 eloboard 页面（供页面内 fetch），并做一次 API 可用性探测：
 // 403 → 明确报错（拦截策略再次升级）；非 200 → 明确报错。不再输出“过盾就绪”式误报。
+// 重试策略：5 次，退避 30s → 60s → 120s → 180s（限流恢复通常需要几分钟）
 async function openApiPage(context) {
     const page = await context.newPage();
+    const MAX_TRY = 5;
     let loaded = false;
-    for (let i = 0; i < 3 && !loaded; i++) {
+    for (let i = 0; i < MAX_TRY && !loaded; i++) {
         try {
             console.log(`打开 eloboard.com 页面（页面内 fetch 抓取）${i > 0 ? `（第 ${i + 1} 次尝试）` : ''}…`);
             await page.goto(ENTRY_URL, { waitUntil: 'domcontentloaded', timeout: 90000 });
             console.log(`  页面已加载：${await page.title()}`);
             loaded = true;
         } catch (e) {
-            if (i === 2) throw e;
-            console.log(`  ⚠ 入口页失败(${e.message.split('\n')[0]})，30s 后重试`);
-            await sleep(30000);
+            if (i === MAX_TRY - 1) throw e;
+            const wait = Math.min(30000 * (i + 1), 180000); // 30/60/90/120s
+            console.log(`  ⚠ 入口页失败(${e.message.split('\n')[0]})，${Math.round(wait / 1000)}s 后重试`);
+            await sleep(wait);
         }
     }
     const probe = await pageFetch(page, API_PROBE_URL);
@@ -320,6 +323,47 @@ async function openApiPage(context) {
     }
     console.log('✓ 页面内 fetch 可用（/api/players 返回 200）');
     return page;
+}
+
+// ---- 错峰等待：确认 eloboard 可访问再正式开始 ----
+// 本机同一时刻（18:00）还有另一个项目 StarCraftMirrorSync 在抓 eloboard，
+// 并发访问会触发站点限流（ERR_EMPTY_RESPONSE / curl (56) Connection closed）。
+// 这里在启动 Chrome 前先探测站点可用性，被拒则退避等待，避免一上来就 3 连败。
+async function waitForSiteReady(maxWaitMs = 25 * 60 * 1000) {
+    if (!SYNC_PROXY) return; // 无代理时探测无意义（直连必失败），交给后续流程报错
+    const host = SYNC_PROXY.replace(/^https?:\/\//, '');
+    const proxyOpt = {
+        host: host.split(':')[0],
+        port: Number(host.split(':')[1] || 80),
+    };
+    const started = Date.now();
+    let round = 0;
+    while (Date.now() - started < maxWaitMs) {
+        round++;
+        try {
+            // 用 axios 走同一代理探测：eloboard 对非浏览器 UA 会回 403，
+            // 但能拿到 403 就说明网络链路与站点都活着（403 是反爬，不是断网）
+            const r = await axios.get(API_PROBE_URL, {
+                timeout: 15000, proxy: proxyOpt, validateStatus: () => true,
+                headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+            });
+            if (r.status === 200 || r.status === 403) {
+                if (round > 1) console.log(`✓ 站点已恢复（第 ${round} 次探测，HTTP ${r.status}），继续同步`);
+                return true;
+            }
+            console.log(`  ⚠ 站点返回 HTTP ${r.status}（第 ${round} 次探测）`);
+        } catch (e) {
+            const waited = Math.round((Date.now() - started) / 1000);
+            console.log(`  ⚠ 站点暂不可达（${e.code || e.message}），已等待 ${waited}s，第 ${round} 次探测`);
+        }
+        // 逐渐拉长间隔：2min → 3min → 5min 封顶，避免频繁打站点
+        const waitMs = Math.min(120000 + (round - 1) * 60000, 300000);
+        if (Date.now() - started + waitMs > maxWaitMs) break;
+        console.log(`    ${Math.round(waitMs / 60000)} 分钟后重试…`);
+        await sleep(waitMs);
+    }
+    console.log('⚠ 错峰等待超时，仍继续尝试同步（可能失败）');
+    return false;
 }
 
 // ---- 用页面会话构造 JSON API 抓取器（注入 db，替代 axios/context.request 直连）----
@@ -759,6 +803,10 @@ async function main() {
     const modeText = isFull
         ? (autoFull ? '全量（自动触发）' : '全量（--full）')
         : (opts.wrIds.length > 0 ? `指定选手（${players.length} 人）` : '增量');
+
+    // 错峰等待：18:00 同时还有 StarCraftMirrorSync 在抓同一站点，
+    // 先等站点空闲再启动 Chrome，避免并发被限流导致整轮失败
+    await waitForSiteReady();
 
     const { browser, context, launchedPid } = await attachChrome();
     let syncOk = false;
