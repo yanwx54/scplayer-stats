@@ -38,7 +38,9 @@ const CONFIG_FILE = path.join(__dirname, 'local.config.json');
 const DATA_DIR = path.join(__dirname, 'data');
 const PLAYERS_DIR = path.join(DATA_DIR, 'players');
 const CDP_PORT = 9222;
-const ENTRY_URL = 'https://eloboard.com/men';
+// 入口页：2026-12 起 eloboard 已下线 /men 路径（返回 404），首页 / 才是正常页面。
+// 页面只是「页面内 fetch」的载体，首页同样可用，且 404 会让 page.goto 抛 ERR_EMPTY_RESPONSE。
+const ENTRY_URL = 'https://eloboard.com/';
 const SYNC_PROFILE_DIR = path.join(__dirname, '.sync-chrome'); // 专用 Chrome profile（持久化过盾 cookie）
 
 // ---- 代理（eloboard 直连被阻断，必须走代理）----
