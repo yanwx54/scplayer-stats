@@ -176,6 +176,27 @@ function killPidTree(pid) {
     try { execSync(`taskkill /PID ${pid} /T /F`, { stdio: 'ignore' }); } catch (e) { /* 已退出 */ }
 }
 
+// 清理上一轮遗留的专用 Chrome（只匹配命令行含 sync-chrome 的进程，绝不碰用户自己的 Chrome）
+// 场景：上一轮异常退出/崩溃，残留进程占着 profile，导致新一轮启动即崩（0xC0000409）
+function killLeftoverSyncChrome() {
+    try {
+        const out = execSync(
+            'powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"Name=\'chrome.exe\'\\" | ' +
+            'Where-Object { $_.CommandLine -like \'*sync-chrome*\' } | Select-Object -ExpandProperty ProcessId"',
+            { stdio: ['ignore', 'pipe', 'ignore'] }
+        ).toString().trim();
+        if (!out) return 0;
+        const pids = out.split(/\r?\n/).map(s => parseInt(s.trim())).filter(n => Number.isFinite(n));
+        pids.forEach(pid => { try { execSync(`taskkill /PID ${pid} /T /F`, { stdio: 'ignore' }); } catch (e) {} });
+        if (pids.length) {
+            console.log(`  已清理上一轮遗留的同步 Chrome（${pids.length} 个进程）`);
+            // 给文件锁释放留时间
+            try { execSync('powershell -NoProfile -Command "Start-Sleep -Milliseconds 2500"', { stdio: 'ignore' }); } catch (e) {}
+        }
+        return pids.length;
+    } catch (e) { return 0; }
+}
+
 // 从任务栏隐藏同步 Chrome：给窗口加 WS_EX_TOOLWINDOW 扩展样式（任务栏/Alt-Tab 均不显示）
 // 窗口本体仍在屏幕外且保持 visible（不最小化、不 SW_HIDE），页面渲染与过盾行为完全不变
 // 只匹配命令行含 sync-chrome 的进程，绝不影响用户自己打开的 Chrome
@@ -233,6 +254,10 @@ async function attachChrome() {
             console.error('请安装 Chrome 或手动带参数启动：chrome.exe --remote-debugging-port=9222');
             process.exit(1);
         }
+        // 清理上一轮遗留的专用 Chrome：上一轮若异常退出（500 错误/崩溃），
+        // 残留进程会占着 profile 目录，新一轮启动时 Chrome 会因 profile 锁冲突
+        // 直接崩溃（rc=0xC0000409），表现为"重试 0.1 秒就失败"。
+        killLeftoverSyncChrome();
         console.log(`调试端口未开放，自动启动专用 Chrome（独立 profile）…`);
         launchedPid = launchSyncChrome(chromePath);
         // 窗口创建后立即从任务栏隐藏（内部轮询等窗口出现，最多 15s）
