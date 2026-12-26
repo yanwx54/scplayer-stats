@@ -79,7 +79,7 @@ async function main() {
         console.log(`同步 ${players.length} 个选手: ${players.map(p => p.wrId).join(', ')}`);
         for (const p of players) {
             try {
-                await db.syncPlayer(p.wrId, { silent: opts.silent });
+                await db.syncPlayer(p.wrId, { silent: opts.silent, krName: p.krName });
                 const d = db.readPlayerData(p.wrId);
                 if (d && !opts.silent) {
                     console.log(`  ✓ ${p.cnName || '?'}(${p.krName || '?'}) wrId=${p.wrId} race=${d.race} matches=${d.matchCount}`);

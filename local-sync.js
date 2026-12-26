@@ -5,6 +5,10 @@
  *       Playwright context.request（Node 网络栈）一律 nginx 403，而真实 Chrome 页面内
  *       fetch 正常 200（与 Cookie 无关）。
  *       2026-08 网站改版：旧 HTML 选手页废弃，改为 JSON API（/api/players、/api/matches）。
+ *       2026-12 起再加 Cloudflare Turnstile 门禁 + 按页面授权：首页 403 门禁页需点击
+ *       Turnstile 复选框写入 eb_pass cookie；/api/matches?player_id=X 只有在会话中
+ *       打开过 /players/X 页面后才允许；任何多余查询参数（如旧版 _t 缓存参数）都会
+ *       触发 403 {"detail":"gate"} 并暂时封锁会话。URL 必须与站点前端保持完全一致。
  * 方案：附着到专用 Chrome（CDP 9222），在页面上下文用 fetch 抓取新版 API 的选手详情与
  *       比赛分页，写入本地 data/ 后推送到服务器。
  *
@@ -293,21 +297,22 @@ async function attachChrome() {
 // 因此所有 API 请求都必须在页面上下文执行，不能再走 context.request。
 const API_PROBE_URL = 'https://eloboard.com/api/players?limit=1&offset=0';
 
-// 给 URL 追加一次性时间戳：绕开 eloboard /api/* 中间层按 URL 键控的缓存
-// （2026-11 曾出现"每次同步都成功，但比赛数据冻结在 11-07"——同一 URL 命中旧快照）
-function bustCache(url) {
-    if (/[?&]_t=/.test(url)) return url;
-    return url + (url.includes('?') ? '&' : '?') + '_t=' + Date.now();
-}
-
 // 页面内 fetch，返回 { status, text }
+// 注意：2026-12 门禁会拒绝带未知查询参数的请求（如旧版 _t=时间戳）并封锁整个会话，
+// 因此这里绝不能再附加任何多余参数，URL 必须与站点前端一致。
 async function pageFetch(page, url) {
     return page.evaluate(async (u) => {
         const resp = await fetch(u, { cache: 'no-store' });
         let text = '';
         try { text = await resp.text(); } catch (e) { text = ''; }
         return { status: resp.status, text };
-    }, bustCache(url));
+    }, url);
+}
+
+// 页面内 fetch（异常安全版）：门禁验证后刷新/导航会导致执行上下文销毁，返回 status=0 供轮询重试
+async function safePageFetch(page, url) {
+    try { return await pageFetch(page, url); }
+    catch (e) { return { status: 0, text: String(e.message || e) }; }
 }
 
 // 页面内取 JSON；错误信息带分类前缀（403 拦截 / HTTP 状态 / JSON 解析），便于统计
@@ -319,8 +324,66 @@ async function pageGetJson(page, url) {
     catch (e) { throw new Error(`JSON 解析失败(${String(r.text).slice(0, 80)}): ${url}`); }
 }
 
+// ---- Cloudflare Turnstile 门禁（2026-12-24 起）----
+// 首页与 /api 受 Turnstile 保护：无有效 eb_pass cookie 时首页返回 403 门禁页
+// （"접속을 확인하고 있습니다." + Turnstile 复选框），点击通过后页面自动
+// POST /api/gate/verify 写入 HttpOnly cookie eb_pass（约 6 小时有效）并刷新。
+// 门禁的另一条规则：/api/matches?player_id=X 只允许在打开过 /players/X 页面的
+// 会话里访问（否则 403 {"detail":"gate"}），见 makeApiFetcher。
+async function isGatePage(page) {
+    try {
+        return await page.evaluate(() => {
+            const msg = document.getElementById('msg');
+            const ts = document.querySelector('#ts');
+            return !!ts || !!(msg && /접속을 확인|확인을 마치지|확인하지 못했습니다/.test(msg.textContent || ''));
+        });
+    } catch (e) { return false; }
+}
+
+// 等待 Turnstile 组件渲染完成（容器 #ts 尺寸稳定为约 300×69 才可点击）
+async function waitTurnstileBox(page, timeoutMs = 30000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        const box = await page.evaluate(() => {
+            const el = document.querySelector('#ts');
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return r.width > 250 && r.height > 50 ? { x: r.x, y: r.y, w: r.width, h: r.height } : null;
+        }).catch(() => null);
+        if (box) return box;
+        await sleep(1000);
+    }
+    return null;
+}
+
+// 模拟真实鼠标点击 Turnstile 复选框（位于组件左侧约 22px、垂直居中）
+async function clickTurnstileCheckbox(page) {
+    const box = await waitTurnstileBox(page);
+    if (!box) return false;
+    const bx = box.x + 22, by = box.y + box.h / 2;
+    await page.mouse.move(bx - 80, by - 15).catch(() => {});
+    await sleep(350);
+    await page.mouse.move(bx, by, { steps: 12 }).catch(() => {});
+    await sleep(300);
+    await page.mouse.down();
+    await sleep(80);
+    await page.mouse.up();
+    return true;
+}
+
+// 点击后轮询 API 探测（页面会 verify → reload，期间执行上下文可能短暂销毁）
+async function waitGatePassed(page, timeoutMs = 45000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        await sleep(1500);
+        const r = await safePageFetch(page, API_PROBE_URL);
+        if (r.status === 200) return true;
+    }
+    return false;
+}
+
 // 打开 eloboard 页面（供页面内 fetch），并做一次 API 可用性探测：
-// 403 → 明确报错（拦截策略再次升级）；非 200 → 明确报错。不再输出“过盾就绪”式误报。
+// 403 时若为 Turnstile 门禁页则自动点击通过；否则明确报错。
 // 重试策略：5 次，退避 30s → 60s → 120s → 180s（限流恢复通常需要几分钟）
 async function openApiPage(context) {
     const page = await context.newPage();
@@ -339,12 +402,36 @@ async function openApiPage(context) {
             await sleep(wait);
         }
     }
-    const probe = await pageFetch(page, API_PROBE_URL);
+
+    let probe = await safePageFetch(page, API_PROBE_URL);
     if (probe.status === 403) {
-        await page.close().catch(() => {});
-        throw new Error('eloboard /api 返回 403（页面内 fetch 也被拦，站点拦截策略可能再次升级）');
-    }
-    if (probe.status !== 200) {
+        // 门禁校验：最多点击 3 次（页面失败提示会写回 #msg，需要刷新重来）
+        let passed = false;
+        for (let attempt = 1; attempt <= 3 && !passed; attempt++) {
+            if (!(await isGatePage(page))) {
+                await page.goto(ENTRY_URL, { waitUntil: 'domcontentloaded', timeout: 90000 }).catch(() => {});
+                await sleep(1500);
+                if (!(await isGatePage(page))) break;
+            }
+            console.log(`  → 检测到 Cloudflare Turnstile 门禁，自动点击验证（第 ${attempt} 次）…`);
+            const clicked = await clickTurnstileCheckbox(page);
+            if (!clicked) {
+                console.log('  ⚠ 未等到 Turnstile 组件渲染');
+                await sleep(1500);
+                continue;
+            }
+            passed = await waitGatePassed(page, 45000);
+            if (passed) break;
+            console.log('  ⚠ 本轮 Turnstile 验证未通过，刷新页面重试…');
+            await page.goto(ENTRY_URL, { waitUntil: 'domcontentloaded', timeout: 90000 }).catch(() => {});
+            await sleep(1500);
+        }
+        if (!passed) {
+            await page.close().catch(() => {});
+            throw new Error('eloboard /api 返回 403（Turnstile 人机校验未通过，站点拦截策略可能再次升级）');
+        }
+        console.log('✓ Turnstile 门禁已通过（eb_pass cookie 已写入）');
+    } else if (probe.status !== 200) {
         await page.close().catch(() => {});
         throw new Error(`eloboard /api 探测失败：HTTP ${probe.status}`);
     }
@@ -394,8 +481,26 @@ async function waitForSiteReady(maxWaitMs = 25 * 60 * 1000) {
 }
 
 // ---- 用页面会话构造 JSON API 抓取器（注入 db，替代 axios/context.request 直连）----
+// 2026-12 门禁按访问过的页面授权：/api/matches?player_id=X 必须先在当前会话打开过
+// /players/X（与正常用户点进选手主页的路径一致），否则返回 403 {"detail":"gate"}。
+// 已解锁的选手缓存在 unlocked 集合中，后续分页请求无需重复导航。
 function makeApiFetcher(page) {
-    return (url) => pageGetJson(page, url);
+    const unlocked = new Set();
+    return async (url) => {
+        let newId = null;
+        try {
+            const u = new URL(url);
+            if (u.pathname === '/api/matches') newId = u.searchParams.get('player_id');
+        } catch (e) { /* 非法 URL 交给 pageGetJson 报错 */ }
+        if (newId && !unlocked.has(String(newId))) {
+            await page.goto(`https://eloboard.com/players/${encodeURIComponent(newId)}`, {
+                waitUntil: 'domcontentloaded', timeout: 90000,
+            });
+            await sleep(600);
+            unlocked.add(String(newId));
+        }
+        return pageGetJson(page, url);
+    };
 }
 
 // ---- 重建 旧wrId → 新playerId 映射（全量枚举新站选手，按韩文名匹配 MD 列表）----
@@ -620,7 +725,7 @@ function stampClientMeta() {
             version: require('./package.json').version,
             gitHead: (() => { try { return execSync('git rev-parse --short HEAD', { cwd: __dirname }).toString().trim(); } catch (e) { return ''; } })(),
             hostname: os.hostname(),
-            cacheBust: true,
+            cacheBust: false,
             staleGuardDays: 2,
             recordedAt: new Date().toISOString(),
         };
@@ -896,7 +1001,7 @@ async function main() {
         const lines = [
             `最新比赛：${fresh.newest}（今天 ${todayShanghai()}，落后 ${lagDays} 天）`,
             `涉及选手：${fresh.playersWithData} 人有比赛数据`,
-            '排查顺序：①抓取 URL 是否带 _t 缓存参数（应随每次请求变化）',
+            '排查顺序：①eloboard 接口是否改版/被中间层返回旧快照（对照官网选手页最新比赛日期）',
             '②同步端网络出口是否命中 CDN/代理缓存（换网络或用手机热点复测）',
             '③eloboard 站点是否改版（页面内 fetch 的 /api 结构变化）',
         ].join('\n');

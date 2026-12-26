@@ -186,19 +186,24 @@ async function fetchAndParsePlayer(wrId, opts = {}) {
     const newId = map.oldToNew[wrId];
 
     // 选手详情：种族 / 当前 ELO / 头像
-    // 2026-11 起 eloboard 的 /api/* 会被中间层缓存：同一 URL 反复请求可能一直拿到
-    // 数天前的旧快照（本地同步全部“成功”却永远抓不到新比赛）。每次抓取带 _t 时间戳，
-    // 让缓存键必然变化，绕开任何 HTTP/CDN/代理缓存。
-    const cacheBust = Date.now();
-    const info = await apiGet(`${API_BASE}/players/${newId}?_t=${cacheBust}`);
-    if (!info || !info.id) throw new Error(`选手详情响应异常（wrId=${wrId}, newId=${newId}）`);
+    // 2026-12 门禁后 /api/players/{id} 不再对页面开放（403 gate），改用站点搜索接口
+    // /api/players?q=<韩文名>&limit=20&include_sub=true（与前端搜索完全一致），按 id 精确匹配。
+    // 注意：不能附加 _t 等多余查询参数——门禁会直接 403 {"detail":"gate"} 并封锁会话。
+    const krName = opts.krName || '';
+    if (!krName || krName === '?') {
+        throw new Error(`缺少选手韩文名（wrId=${wrId}），无法通过新版搜索接口获取详情`);
+    }
+    const list = await apiGet(`${API_BASE}/players?q=${encodeURIComponent(krName)}&limit=20&include_sub=true`);
+    if (!Array.isArray(list)) throw new Error(`选手搜索响应异常（wrId=${wrId}, q=${krName}）`);
+    const info = list.find(x => Number(x.id) === Number(newId));
+    if (!info || !info.id) throw new Error(`选手详情响应异常（wrId=${wrId}, newId=${newId}, q=${krName}）`);
 
     // 比赛列表：分页拉取，直到越过窗口或翻完
     const cutoff = new Date(Date.now() - MATCH_WINDOW_DAYS * 86400000).toISOString().slice(0, 10);
     const matches = [];
     for (let page = 0; page < MAX_PAGES; page++) {
         const offset = page * PAGE_LIMIT;
-        const arr = await apiGet(`${API_BASE}/matches?player_id=${newId}&limit=${PAGE_LIMIT}&offset=${offset}&_t=${cacheBust}`);
+        const arr = await apiGet(`${API_BASE}/matches?player_id=${newId}&limit=${PAGE_LIMIT}&offset=${offset}`);
         if (!Array.isArray(arr)) throw new Error(`比赛列表响应异常（wrId=${wrId}, offset=${offset}）`);
         for (const m of arr) {
             if (m.played_on && m.played_on < cutoff) continue; // 窗口外（页内跨界部分）
@@ -407,7 +412,7 @@ async function syncAll(players, opts = {}) {
         const batch = players.slice(i, i + concurrency);
         const retries = opts.retries || 2; // 网络抖动自动重试
         const results = await Promise.allSettled(
-            batch.map(p => syncPlayer(p.wrId, { silent: true, retries }))
+            batch.map(p => syncPlayer(p.wrId, { silent: true, retries, krName: p.krName }))
         );
         results.forEach((r, idx) => {
             const p = batch[idx];
