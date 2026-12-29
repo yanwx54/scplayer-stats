@@ -341,7 +341,7 @@ async function isGatePage(page) {
 }
 
 // 等待 Turnstile 组件渲染完成（容器 #ts 尺寸稳定为约 300×69 才可点击）
-async function waitTurnstileBox(page, timeoutMs = 30000) {
+async function waitTurnstileBox(page, timeoutMs = 60000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         const box = await page.evaluate(() => {
